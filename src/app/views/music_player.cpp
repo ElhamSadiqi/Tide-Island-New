@@ -635,6 +635,7 @@ enum class Glyph : uint8_t {
 	Backward,
 	Heart,
 	HeartFilled,
+	MusicNote,
 };
 
 // Heart in unit space: tip at the origin, lobes up to y ~= 1.1, |x| <= ~0.6 (Inigo Quilez).
@@ -646,6 +647,12 @@ enum class Glyph : uint8_t {
 	const V2    a{p - V2{0.f, 1.f}};
 	const V2    b{p - V2{t, t}};
 	return sqrt(min(dot(a, a), dot(b, b))) * (p.x_ - p.y_ > 0.f ? 1.f : -1.f);
+}
+
+[[nodiscard]] float sd_segment(V2 p, V2 a, V2 b) {
+	const V2    pa{p - a}, ba{b - a};
+	const float h{clamp(dot(pa, ba) / dot(ba, ba), 0.f, 1.f)};
+	return len(pa - ba * h);
 }
 
 [[nodiscard]] Texture make_glyph(Glyph g, float scale, float sub_x, float sub_y) {
@@ -734,6 +741,28 @@ enum class Glyph : uint8_t {
 					return is_filled ? d : abs(d + k_stroke * 0.5f) - k_stroke * 0.5f;
 				});
 		}
+		case Glyph::MusicNote: {
+			constexpr float k_size{26.f};
+			return rasterize(scale,
+				sub_x,
+				sub_y,
+				k_size + 2 * k_aa,
+				k_size + 2 * k_aa,
+				[=](V2 p) {
+					const V2 o{k_aa, k_aa};
+					// Two tilted note heads
+					const V2    d1{p - (o + V2{5.5f, 20.5f})};
+					const V2    d2{p - (o + V2{18.5f, 18.0f})};
+					const float h1{len({d1.x_ * 0.85f, d1.y_ * 1.15f}) - 3.6f};
+					const float h2{len({d2.x_ * 0.85f, d2.y_ * 1.15f}) - 3.6f};
+					// Vertical stems
+					const float s1{sd_segment(p, o + V2{8.6f, 20.0f}, o + V2{8.6f, 5.5f}) - 1.35f};
+					const float s2{sd_segment(p, o + V2{21.6f, 17.5f}, o + V2{21.6f, 3.0f}) - 1.35f};
+					// Slanted top beam
+					const float beam{sd_segment(p, o + V2{8.6f, 5.5f}, o + V2{21.6f, 3.0f}) - 2.1f};
+					return min({h1, h2, s1, s2, beam});
+				});
+		}
 	}
 	return {};
 }
@@ -805,7 +834,7 @@ void build(const MusicPlayerView::Fonts& f) {
 
 	// Header: art | title + artist | visualizer
 	const Handle header{
-		context->create_group(content, Frame{.x_ = 0.f, .y_ = 0.f, .width_ = 0.f, .height_ = k_art_size})};
+			context->create_group(content, Frame{.x_ = 0.f, .y_ = 0.f, .width_ = 0.f, .height_ = k_art_size})};
 	context->set_size_mode(header, Object::Axis::Horizontal, Object::SizeMode::Grow);
 	context->set_layout(header, row(16.f));
 
@@ -815,6 +844,20 @@ void build(const MusicPlayerView::Fonts& f) {
 			.color_  = k_art_placeholder,
 			.radius_ = 10.f,
 		})};
+	{
+		const Handle note{context->create_text(art_box, {})};
+		context->text(note)
+			.set_color(k_secondary)
+			.set_raster(
+				[](float scale, float sub_x, float sub_y, uintptr_t g) {
+					return make_glyph(static_cast<Glyph>(g), scale, sub_x, sub_y);
+				},
+				static_cast<uintptr_t>(Glyph::MusicNote));
+		const float nw{context->text(note).get_texture_width()};
+		const float nh{context->text(note).get_texture_height()};
+		context->set_pos(note, (k_art_size - nw) * 0.5f, (k_art_size - nh) * 0.5f);
+		context->set_opacity(note, 0.55f);
+	}
 	n.art_ = context->create_image(art_box,
 		Object::ImageDesc{.frame_ = {0, 0, k_art_size, k_art_size}, .texture_ = {}, .radius_ = 10.f});
 	context->set_size_mode(n.art_, Object::Axis::Horizontal, Object::SizeMode::Fixed);
