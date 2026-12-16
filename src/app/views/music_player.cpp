@@ -40,7 +40,8 @@ constexpr float k_pad_y{18.f};
 constexpr float k_expanded_w{410.f};
 constexpr float k_expanded_h{165.f};
 constexpr float k_content_w{k_expanded_w - 2 * k_pad_x};
-constexpr float k_art_size{60.f};
+constexpr float k_art_w{240.f};
+constexpr float k_art_h{k_expanded_h};
 constexpr float k_bar_w{3.f};
 constexpr float k_bar_min_h{6.f};
 constexpr float k_bar_max_h{22.f};
@@ -431,7 +432,47 @@ void refresh() {
 }
 
 void refresh_artwork() {
-	Widgets::refresh_art(*context, n.art_);
+	const Image::Pixels* const p{Media::get_artwork()};
+	context->set_visible(n.art_, p != nullptr);
+	if(!p || p->width_ <= 0 || p->height_ <= 0)
+		return;
+
+	// Center-crop UV so square album covers and 16:9 video thumbnails fill k_art_w x k_art_h without stretching
+	const float src_aspect{static_cast<float>(p->width_) / static_cast<float>(p->height_)};
+	const float dst_aspect{k_art_w / k_art_h};
+	UvRect      uv{};
+	if(src_aspect > dst_aspect) {
+		const float keep{dst_aspect / src_aspect};
+		uv.u0_ = (1.f - keep) * 0.5f;
+		uv.u1_ = 1.f - uv.u0_;
+	} else {
+		const float keep{src_aspect / dst_aspect};
+		uv.v0_ = (1.f - keep) * 0.5f;
+		uv.v1_ = 1.f - uv.v0_;
+	}
+
+	// Bake a smooth horizontal alpha fade across the visible UV span (0% on left -> 85% on right)
+	const size_t w{static_cast<size_t>(p->width_)};
+	const size_t h{static_cast<size_t>(p->height_)};
+	vector<uint8_t> faded(p->rgba_.begin(), p->rgba_.end());
+	const float     u_span{max(0.001f, uv.u1_ - uv.u0_)};
+
+	for(size_t x{0}; x < w; ++x) {
+		const float u{(static_cast<float>(x) + 0.5f) / static_cast<float>(w)};
+		const float rel{clamp((u - uv.u0_) / u_span, 0.f, 1.f)};
+		// Fade in over the left 68% of the cover art, holding 85% opacity on the far right
+		const float t{clamp(rel / 0.68f, 0.f, 1.f)};
+		const float fade{(t * t * (3.f - 2.f * t)) * 0.85f};
+		const auto  a_scale{static_cast<uint32_t>(fade * 256.f)};
+		for(size_t y{0}; y < h; ++y) {
+			uint8_t& a{faded[(y * w + x) * 4 + 3]};
+			a = static_cast<uint8_t>((static_cast<uint32_t>(a) * a_scale) >> 8);
+		}
+	}
+
+	context->image(n.art_)
+		.set_uv(uv)
+		.set_pixels(p->width_, p->height_, Texture::Format::RGBA8, faded);
 }
 
 void on_media(Media::Update u) {
@@ -817,13 +858,19 @@ void build(const MusicPlayerView::Fonts& f) {
 	icon_count     = 0;
 	is_shown_pause = false;
 
-	{
-		Object::LayoutData l{};
-		l.dir_   = Object::Direction::Column;
-		l.align_ = Object::Alignment::Center;
-		context->set_layout(bg, l);
-	}
 	context->set_clip(bg, true);
+
+	// Full-height cover art on the right edge (clipped to the island's rounded corners)
+	n.art_ = context->create_image(bg,
+		Object::ImageDesc{
+			.frame_   = {.x_ = k_expanded_w - k_art_w, .y_ = 0.f, .width_ = k_art_w, .height_ = k_art_h},
+			.texture_ = {},
+			.radius_  = 0.f,
+		});
+	context->set_size_mode(n.art_, Object::Axis::Horizontal, Object::SizeMode::Fixed);
+	context->set_size_mode(n.art_, Object::Axis::Vertical, Object::SizeMode::Fixed);
+	context->set_visible(n.art_, false);
+
 	content = context->create_group(bg, Frame{.x_ = 0.f, .y_ = 0.f, .width_ = k_expanded_w, .height_ = k_expanded_h});
 
 	Object::LayoutData column{};
@@ -832,39 +879,13 @@ void build(const MusicPlayerView::Fonts& f) {
 	column.spacing_ = 8.f;
 	context->set_layout(content, column);
 
-	// Header: art | title + artist | visualizer
+	// Header: title + artist (left-aligned, full width) | visualizer (top-right)
 	const Handle header{
-			context->create_group(content, Frame{.x_ = 0.f, .y_ = 0.f, .width_ = 0.f, .height_ = k_art_size})};
+		context->create_group(content, Frame{.x_ = 0.f, .y_ = 0.f, .width_ = 0.f, .height_ = 54.f})};
 	context->set_size_mode(header, Object::Axis::Horizontal, Object::SizeMode::Grow);
 	context->set_layout(header, row(16.f));
 
-	const Handle art_box{context->create_rect(header,
-		Object::RectDesc{
-			.frame_  = {0, 0, k_art_size, k_art_size},
-			.color_  = k_art_placeholder,
-			.radius_ = 10.f,
-		})};
-	{
-		const Handle note{context->create_text(art_box, {})};
-		context->text(note)
-			.set_color(k_secondary)
-			.set_raster(
-				[](float scale, float sub_x, float sub_y, uintptr_t g) {
-					return make_glyph(static_cast<Glyph>(g), scale, sub_x, sub_y);
-				},
-				static_cast<uintptr_t>(Glyph::MusicNote));
-		const float nw{context->text(note).get_texture_width()};
-		const float nh{context->text(note).get_texture_height()};
-		context->set_pos(note, (k_art_size - nw) * 0.5f, (k_art_size - nh) * 0.5f);
-		context->set_opacity(note, 0.55f);
-	}
-	n.art_ = context->create_image(art_box,
-		Object::ImageDesc{.frame_ = {0, 0, k_art_size, k_art_size}, .texture_ = {}, .radius_ = 10.f});
-	context->set_size_mode(n.art_, Object::Axis::Horizontal, Object::SizeMode::Fixed);
-	context->set_size_mode(n.art_, Object::Axis::Vertical, Object::SizeMode::Fixed);
-	context->set_visible(n.art_, false);
-
-	const Handle info{context->create_group(header, Frame{.x_ = 0.f, .y_ = 0.f, .width_ = 0.f, .height_ = k_art_size})};
+	const Handle info{context->create_group(header, Frame{.x_ = 0.f, .y_ = 0.f, .width_ = 0.f, .height_ = 54.f})};
 	context->set_size_mode(info, Object::Axis::Horizontal, Object::SizeMode::Grow);
 	context->set_clip(info, true); // long titles are cut at the visualizer instead of overflowing
 	{
