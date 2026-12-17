@@ -89,11 +89,11 @@ struct Nodes {
 	array<Handle, k_bar_count> bars_{};
 	Handle                     time_l_{},     time_r_{};
 	Handle                     time_l_box_{}, time_r_box_{};
-	Handle                     track_{},      fill_{},      fill_rest_{}, thumb_{};
 	Handle                     prev_{},       play_{},      next_{};
 	Handle                     prev_icon_{},  play_icon_{}, next_icon_{};
 	Handle                     pause_icon_{};
 	Handle                     fav_{}, heart_box_{}, heart_outline_{}, heart_fill_{};
+	Handle                     bar_wrap_{},   track_{},      fill_{},      fill_rest_{}, thumb_{};
 };
 
 Nodes              n{};
@@ -104,7 +104,8 @@ bool               is_playing{};
 bool               is_holding_spectrum{};
 Timer::EventHandle ticker{};
 AdaptivePalette    palette{};
-
+bool               is_scrubbing{};
+float              scrub_fraction{};
 
 string     shown_title{}, shown_artist{}, shown_time_l{}, shown_time_r{};
 string     shown_time_shape; // e.g. "0:00" / "00:00" / "0:00:00", sizes the time boxes
@@ -378,23 +379,22 @@ void update_progress() {
 		len = s->duration_.value_or(milliseconds{});
 	}
 
+	const float live_fraction{
+		len.count() > 0 ? clamp(static_cast<float>(pos.count()) / static_cast<float>(len.count()), 0.f, 1.f) : 0.f};
+	const float fraction{is_scrubbing ? scrub_fraction : live_fraction};
+	const auto  shown_pos{is_scrubbing ? milliseconds{llround(static_cast<double>(len.count()) * fraction)} : pos};
+
 	const string total{format_time(len)};
-	fit_time_boxes(format_time(max(pos, len)));
-	set_text_cached(n.time_l_, shown_time_l, format_time(pos));
+	fit_time_boxes(format_time(max(shown_pos, len)));
+	set_text_cached(n.time_l_, shown_time_l, format_time(shown_pos));
 	set_text_cached(n.time_r_, shown_time_r, total);
 
-	// The fill and a spacer split the track by weight, so the fill follows the
-	// track's width on every layout (e.g. while the island is still expanding),
-	// not only when this runs.
-		const float fraction{
-		len.count() > 0 ? clamp(static_cast<float>(pos.count()) / static_cast<float>(len.count()), 0.f, 1.f) : 0.f};
 	context->set_grow(n.fill_, Object::Axis::Horizontal, {.weight_ = fraction});
 	context->set_grow(n.fill_rest_, Object::Axis::Horizontal, {.weight_ = 1.f - fraction});
 
-	// Keep the circular scrubber thumb centered at the end of the progress fill
 	const float track_w{k_content_w};
 	const float thumb_x{clamp(track_w * fraction - k_thumb_size * 0.5f, 0.f, track_w - k_thumb_size)};
-	context->set_pos(n.thumb_, thumb_x, 0.f);
+	context->set_pos(n.thumb_, thumb_x, 3.f);
 }
 
 void schedule_tick();
@@ -758,6 +758,63 @@ void set_pressed(Handle button, bool is_pressed) {
 			continue;
 		animate_tone(icon, is_pressed ? k_pressed_tone : 1.f, tone);
 		spring_icon_scale(icon, is_pressed ? k_pressed_size : 1.f, is_pressed ? k_press_spring : k_release_spring);
+	}
+}
+
+[[nodiscard]] float pointer_to_fraction(float surface_x) {
+	const Frame f{context->get_absolute_frame(n.bar_wrap_)};
+	const float w{max(1.f, f.width_)};
+	return clamp((surface_x - f.x_) / w, 0.f, 1.f);
+}
+
+void commit_scrub() {
+	if(!is_scrubbing)
+		return;
+	is_scrubbing = false;
+	const auto* s{Media::get_state()};
+	if(!s || !s->has_player_ || !s->duration_ || s->duration_->count() <= 0 || !s->capabilities_.can_control_)
+		return;
+
+	const auto target{milliseconds{llround(static_cast<double>(s->duration_->count()) * scrub_fraction)}};
+	if(predicted_playing == false)
+		predicted_position = target;
+	Media::set_position(target);
+	update_progress();
+	Island::request_redraw(true);
+}
+
+void on_progress(const Object::Event& e) {
+	switch(e.type_) {
+		case Object::EventType::HoverEnter:
+			Wayland::set_pointer_hand(true);
+			break;
+		case Object::EventType::HoverLeave:
+			if(!is_scrubbing)
+				Wayland::set_pointer_hand(false);
+			break;
+		case Object::EventType::Press:
+			if(e.button_ != Object::Button::Left)
+				break;
+			is_scrubbing   = true;
+			scrub_fraction = pointer_to_fraction(e.x_);
+			update_progress();
+			Island::request_redraw(true);
+			break;
+		case Object::EventType::DragStart:
+		case Object::EventType::Drag:
+			if(!is_scrubbing)
+				break;
+			scrub_fraction = pointer_to_fraction(e.x_);
+			update_progress();
+			Island::request_redraw(true);
+			break;
+		case Object::EventType::Release:
+		case Object::EventType::DragEnd:
+			commit_scrub();
+			Wayland::set_pointer_hand(context->get_hovered() == n.bar_wrap_);
+			break;
+		default:
+			break;
 	}
 }
 
@@ -1192,13 +1249,19 @@ void build(const MusicPlayerView::Fonts& f) {
 		context->set_layout(progress_col, l);
 	}
 
-	const Handle bar_wrap{
-		context->create_group(progress_col, Frame{.x_ = 0.f, .y_ = 0.f, .width_ = 0.f, .height_ = k_thumb_size})};
-	context->set_size_mode(bar_wrap, Object::Axis::Horizontal, Object::SizeMode::Grow);
+		n.bar_wrap_ =
+		context->create_group(progress_col, Frame{.x_ = 0.f, .y_ = 0.f, .width_ = 0.f, .height_ = k_thumb_size + 6.f});
+	context->set_size_mode(n.bar_wrap_, Object::Axis::Horizontal, Object::SizeMode::Grow);
+	context->on(n.bar_wrap_,
+		Object::EventType::Press | Object::EventType::Release | Object::EventType::DragStart |
+			Object::EventType::Drag | Object::EventType::DragEnd | Object::EventType::HoverEnter |
+			Object::EventType::HoverLeave,
+		on_progress);
 
-	n.track_ = context->create_rect(bar_wrap,
+
+	n.track_ = context->create_rect(n.bar_wrap_,
 		Object::RectDesc{
-			.frame_  = {0.f, (k_thumb_size - k_track_h) * 0.5f, k_content_w, k_track_h},
+			.frame_  = {0.f, 3.f + (k_thumb_size - k_track_h) * 0.5f, k_content_w, k_track_h},
 			.color_  = palette.track_,
 			.radius_ = k_track_h * 0.5f,
 		});
@@ -1207,9 +1270,9 @@ void build(const MusicPlayerView::Fonts& f) {
 		Object::RectDesc{.frame_ = {0, 0, 0, k_track_h}, .color_ = palette.accent_, .radius_ = k_track_h * 0.5f});
 	n.fill_rest_ = context->create_group(n.track_, Frame{.x_ = 0.f, .y_ = 0.f, .width_ = 0.f, .height_ = k_track_h});
 
-	n.thumb_ = context->create_rect(bar_wrap,
+	n.thumb_ = context->create_rect(n.bar_wrap_,
 		Object::RectDesc{
-			.frame_  = {0.f, 0.f, k_thumb_size, k_thumb_size},
+			.frame_  = {0.f, 3.f, k_thumb_size, k_thumb_size},
 			.color_  = palette.accent_,
 			.radius_ = k_thumb_size * 0.5f,
 		});
