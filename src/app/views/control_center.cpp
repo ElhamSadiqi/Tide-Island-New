@@ -20,11 +20,23 @@ constexpr float k_padding{16.f};
 constexpr float k_icon{28.f}; // the battery is wide and flat, so it needs a larger cell to read
 constexpr Color k_dim{1.f, 1.f, 1.f, .6f};
 
+constexpr float k_toggle_padding{10.f};
+constexpr float k_toggle_size{48.f};
+constexpr float k_toggle_icon{24.f};
+constexpr Color k_toggle_color{.04f, .5f, 1.f, 1.f};
+
+struct Cell {
+	Handle cell{};
+	Handle icon{}, icon_bg{}, button{};
+};
+
 struct Nodes {
 	Handle content_{};
 	Handle header_{};
 	Handle time_{},         date_{};
 	Handle battery_icon_{}, battery_num_{};
+	Cell   wifi_{},         bt{};
+
 };
 
 ControlCenter::Fonts fonts{};
@@ -39,14 +51,6 @@ void (*on_wifi_clicked)(){};
 
 void (*on_bt_clicked)(){};
 
-Handle make_box(Handle parent, const Object::LayoutData& layout) {
-	const Handle h{context->create_group(parent)};
-	context->set_layout(h, layout);
-	context->set_size_mode(h, Object::Axis::Horizontal, Object::SizeMode::Fit);
-	context->set_size_mode(h, Object::Axis::Vertical, Object::SizeMode::Fit);
-	return h;
-}
-
 string format_date() {
 	const auto local{current_zone()->to_local(system_clock::now())};
 	return format("{:%a, %b %d}", local);
@@ -57,6 +61,50 @@ void set_cached(Handle h, string& cache, string s) {
 		return;
 	cache = std::move(s);
 	context->text(h).set_text(cache);
+}
+
+Handle make_box(Handle parent, const Object::LayoutData& layout) {
+	const Handle h{context->create_group(parent)};
+	context->set_layout(h, layout);
+	context->set_size_mode(h, Object::Axis::Horizontal, Object::SizeMode::Fit);
+	context->set_size_mode(h, Object::Axis::Vertical, Object::SizeMode::Fit);
+	return h;
+}
+
+Cell make_cell(const Handle parent, const string_view icon) {
+	Cell cell{};
+
+	cell.cell = {context->create_group(parent)};
+
+	context->set_layout(cell.cell,
+	{
+		.padding_ = {.left_ = k_toggle_padding, .right_ = k_toggle_padding},
+		.dir_     = Object::Direction::Column,
+		.align_   = Object::Alignment::Center,
+		.justify_ = Object::Justify::Center,
+	});
+
+	cell.icon_bg = {context->create_rect(cell.cell,
+		Object::RectDesc{
+			.frame_  = {.width_ = k_toggle_size, .height_ = k_toggle_size},
+			.color_  = k_toggle_color,
+			.radius_ = k_toggle_size / 2.f,
+		}),};
+	context->set_layout(cell.icon_bg, {.align_ = Object::Alignment::Center, .justify_ = Object::Justify::Start});
+
+	cell.icon = {context->create_image(cell.icon,
+		Object::ImageDesc{.frame_ = {.width_ = k_toggle_icon, .height_ = k_toggle_icon}}),};
+	context->set_size_mode(cell.icon, Object::Axis::Horizontal, Object::SizeMode::Fixed);
+	context->set_size_mode(cell.icon, Object::Axis::Vertical, Object::SizeMode::Fixed);
+	context->image(cell.icon).set_image(icon);
+
+	return cell;
+}
+
+[[maybe_unused]] Handle make_toggle(Handle parent) {
+	const Handle h{context->create_group(parent)};
+
+	return h;
 }
 
 void update_header() {
@@ -70,8 +118,9 @@ void update_header() {
 		return;
 	shown_plugged = p->is_plugged_;
 	context->image(n.battery_icon_)
-		.set_image(p->is_plugged_ ? TIDE_RESOURCE_DIR "/charging-icons/static/battery-charging.png"
-								  : TIDE_RESOURCE_DIR "/charging-icons/static/battery.png");
+		.set_image(p->is_plugged_
+			? TIDE_RESOURCE_DIR "/charging-icons/static/battery-charging.png"
+			: TIDE_RESOURCE_DIR "/charging-icons/static/battery.png");
 }
 
 void on_tick() {
@@ -89,7 +138,7 @@ void build_header() {
 	 .justify_ = Object::Justify::SpaceBetween,});
 	context->set_size_mode(n.header_, Object::Axis::Horizontal, Object::SizeMode::Grow);
 
-	const Handle left{make_box(n.header_, {.spacing_ = 10.f, .align_ = Object::Alignment::Baseline})};
+	const Handle left{make_box(n.header_, {.spacing_ = 6.f, .align_ = Object::Alignment::Baseline})};
 	n.time_ = Widgets::make_text(*context, left, fonts.major_font, Color::k_white);
 	n.date_ = Widgets::make_text(*context, left, fonts.minor_font, k_dim);
 
@@ -100,6 +149,10 @@ void build_header() {
 		Object::ImageDesc{.frame_ = {.x_ = 0.f, .y_ = 0.f, .width_ = k_icon, .height_ = k_icon}});
 	context->set_size_mode(n.battery_icon_, Object::Axis::Horizontal, Object::SizeMode::Fixed);
 	context->set_size_mode(n.battery_icon_, Object::Axis::Vertical, Object::SizeMode::Fixed);
+}
+
+void build_wifi_bt() {
+	n.wifi_ = make_cell(n.content_, TIDE_RESOURCE_DIR "/charging-icons/static/battery-charging.png");
 }
 
 }
@@ -119,6 +172,7 @@ void ControlCenter::start(Object::Context& ctx, Handle page, Fonts arg_fonts, Ca
 	ctx.set_size_mode(n.content_, Object::Axis::Vertical, Object::SizeMode::Grow);
 
 	build_header();
+	build_wifi_bt();
 
 	on_tick();
 }
