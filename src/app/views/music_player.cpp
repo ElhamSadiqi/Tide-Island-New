@@ -1,4 +1,5 @@
 #include "app/views/music_player.hpp"
+#include "backend/wayland.hpp"
 
 #include <algorithm>
 #include <array>
@@ -396,8 +397,6 @@ void update_progress() {
 	context->set_pos(n.thumb_, thumb_x, 0.f);
 }
 
-}
-
 void schedule_tick();
 
 void on_tick() {
@@ -782,6 +781,12 @@ void on_button(const Object::Event& e) {
 			else if(e.target_ == n.fav_)
 				toggle_favorite();
 			break;
+		case Object::EventType::HoverEnter:
+			Wayland::set_pointer_hand(true);
+			break;
+		case Object::EventType::HoverLeave:
+			Wayland::set_pointer_hand(false);
+			break;
 		default:
 			break;
 	}
@@ -1037,7 +1042,10 @@ Handle make_button(Handle parent) {
 	context->set_size_mode(b, Object::Axis::Horizontal, Object::SizeMode::Fixed);
 	context->set_size_mode(b, Object::Axis::Vertical, Object::SizeMode::Fixed);
 	context->set_layout(b, row(0.f, Object::Alignment::Center, Object::Justify::Center));
-	context->on(b, Object::EventType::Press | Object::EventType::Release | Object::EventType::Click, on_button);
+	context->on(b,
+		Object::EventType::Press | Object::EventType::Release | Object::EventType::Click |
+			Object::EventType::HoverEnter | Object::EventType::HoverLeave,
+		on_button);
 	return b;
 }
 
@@ -1074,7 +1082,7 @@ void build(const MusicPlayerView::Fonts& f) {
 		Object::RectDesc{
 			.frame_  = {.x_ = 0.f, .y_ = 0.f, .width_ = k_expanded_w, .height_ = k_expanded_h},
 			.color_  = palette.bg_,
-			.radius_ = 0.f,
+			.radius_ = 32.f,
 		});
 	context->set_size_mode(n.tint_, Object::Axis::Horizontal, Object::SizeMode::Fixed);
 	context->set_size_mode(n.tint_, Object::Axis::Vertical, Object::SizeMode::Fixed);
@@ -1085,7 +1093,7 @@ void build(const MusicPlayerView::Fonts& f) {
 		Object::ImageDesc{
 			.frame_   = {.x_ = k_expanded_w - k_art_w, .y_ = 0.f, .width_ = k_art_w, .height_ = k_art_h},
 			.texture_ = {},
-			.radius_  = 0.f,
+			.radius_  = 32.f,
 		});
 	context->set_size_mode(n.art_, Object::Axis::Horizontal, Object::SizeMode::Fixed);
 	context->set_size_mode(n.art_, Object::Axis::Vertical, Object::SizeMode::Fixed);
@@ -1226,6 +1234,8 @@ void build(const MusicPlayerView::Fonts& f) {
 	context->text(n.time_r_).set_font(f.time_).set_color(palette.subtext_);
 }
 
+}
+
 namespace MusicPlayerView {
 void start(Object::Context& arg_ctx, Handle arg_bg, const Fonts& fonts) {
 	if(!arg_bg) {
@@ -1267,6 +1277,7 @@ void stop() {
 		return;
 	is_running = false;
 	is_playing = false;
+	Wayland::set_pointer_hand(false);
 	Media::set_listener(nullptr);
 	SpotifyBridge::set_listener(nullptr);
 	clear_prediction();

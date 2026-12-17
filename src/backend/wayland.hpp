@@ -72,6 +72,9 @@ struct PointerCallbacks {
 /// @brief Registers pointer input callbacks.
 void set_pointer_callbacks(const PointerCallbacks& callbacks);
 
+/// @brief Sets the pointer cursor to a pointing hand when true, or default arrow when false.
+void set_pointer_hand(bool is_hand);
+
 /// @brief Modifier flags held during a key event.
 enum class KeyModifier : uint8_t {
 	None  = 0,

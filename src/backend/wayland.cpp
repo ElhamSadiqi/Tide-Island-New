@@ -29,6 +29,7 @@
 #include <xkbcommon/xkbcommon.h>
 
 #include "backend/timer.hpp"
+#include "cursor-shape-v1-client-protocol.h"
 #include "ext-background-effect-v1-client-protocol.h"
 #include "fractional-scale-v1-client-protocol.h"
 #include "gpu/gpu_surface.hpp"
@@ -72,6 +73,12 @@ unique_ptr<ext_background_effect_manager_v1, DeleteWayland<ext_background_effect
 unique_ptr<ext_background_effect_surface_v1, DeleteWayland<ext_background_effect_surface_v1_destroy> > background_effect
 {
 	nullptr};
+unique_ptr<wp_cursor_shape_manager_v1, DeleteWayland<wp_cursor_shape_manager_v1_destroy> > cursor_shape_manager{
+	nullptr};
+unique_ptr<wp_cursor_shape_device_v1, DeleteWayland<wp_cursor_shape_device_v1_destroy> > cursor_shape_device{
+	nullptr};
+uint32_t pointer_enter_serial{};
+bool     is_pointer_hand{};
 
 uint32_t current_width{};
 uint32_t current_height{};
@@ -239,10 +246,20 @@ void queue_pointer_motion(wl_fixed_t surface_x, wl_fixed_t surface_y) {
 	}
 }
 
+void apply_pointer_cursor() {
+	if(!cursor_shape_device || !is_pointer_inside || pointer_enter_serial == 0)
+		return;
+	wp_cursor_shape_device_v1_set_shape(cursor_shape_device.get(),
+		pointer_enter_serial,
+		is_pointer_hand ? WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER : WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
+}
+
 void release_pointer_focus() {
 	if(!exchange(is_pointer_inside, false)) {
 		return;
 	}
+	pointer_enter_serial      = 0;
+	is_pointer_hand           = false;
 	prev_configured_width     = 0;
 	is_pointer_motion_pending = false;
 	if(pointer_callbacks.leave_) {
@@ -265,7 +282,7 @@ Wayland::PointerButton to_pointer_button(uint32_t button) {
 
 void pointer_enter(void*,
 	wl_pointer*,
-	uint32_t,
+	uint32_t    serial,
 	wl_surface* entered_surface,
 	wl_fixed_t  surface_x,
 	wl_fixed_t  surface_y) {
@@ -273,8 +290,10 @@ void pointer_enter(void*,
 		return;
 	}
 
-	is_pointer_inside = true;
+	is_pointer_inside     = true;
+	pointer_enter_serial  = serial;
 	prev_configured_width = 0;
+	apply_pointer_cursor();
 	queue_pointer_motion(surface_x, surface_y);
 }
 
@@ -497,11 +516,17 @@ void seat_capabilities(void*, wl_seat* current_seat, uint32_t capabilities) {
 		if(wl_pointer_add_listener(pointer.get(), &k_pointer_listener, nullptr) == -1) {
 			Log::fatal("Failed to add Wayland pointer listener");
 		}
-		has_pointer_frames = wl_pointer_get_version(pointer.get()) >= WL_POINTER_FRAME_SINCE_VERSION;
+	    has_pointer_frames = wl_pointer_get_version(pointer.get()) >= WL_POINTER_FRAME_SINCE_VERSION;
+		if(cursor_shape_manager && !cursor_shape_device) {
+			cursor_shape_device.reset(
+				wp_cursor_shape_manager_v1_get_pointer(cursor_shape_manager.get(), pointer.get()));
+		}
 	} else if(!has_pointer && pointer) {
 		release_pointer_focus();
+		cursor_shape_device.reset();
 		pointer.reset();
 	}
+
 
 	const bool has_keyboard{(capabilities & WL_SEAT_CAPABILITY_KEYBOARD) != 0};
 
@@ -560,7 +585,14 @@ void registry_global(void*, wl_registry* registry, uint32_t name, const char* in
 			Log::fatal("Failed to bind viewporter");
 		}
 		Log::logger(Log::LogLevel::Debug, "Viewporter bound successfully");
-	} else if(interface_name == ext_background_effect_manager_v1_interface.name) {
+	} else if(interface_name == wp_cursor_shape_manager_v1_interface.name) {
+		cursor_shape_manager.reset(static_cast<wp_cursor_shape_manager_v1*>(
+			wl_registry_bind(registry, name, &wp_cursor_shape_manager_v1_interface, min(version, 1u))));
+		if(cursor_shape_manager && pointer && !cursor_shape_device) {
+			cursor_shape_device.reset(
+				wp_cursor_shape_manager_v1_get_pointer(cursor_shape_manager.get(), pointer.get()));
+		}
+	}else if(interface_name == ext_background_effect_manager_v1_interface.name) {
 		effect_manager.reset(static_cast<ext_background_effect_manager_v1*>(
 			wl_registry_bind(registry, name, &ext_background_effect_manager_v1_interface, min(version, 1u))));
 
@@ -971,6 +1003,13 @@ void set_blur_shape(float x, float y, float width, float height, float radius) {
 
 void set_pointer_callbacks(const PointerCallbacks& callbacks) {
 	pointer_callbacks = callbacks;
+}
+
+void set_pointer_hand(bool is_hand) {
+	if(is_pointer_hand == is_hand)
+		return;
+	is_pointer_hand = is_hand;
+	apply_pointer_cursor();
 }
 
 void set_keyboard_callbacks(const KeyboardCallbacks& callbacks) {
